@@ -1,0 +1,14 @@
+# Build configuration
+[build-system]
+requires = ["setuptools>=45", "wheel", "setuptools_scm[toml]>=6.2"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["pro_actions"]
+package-dir = {"" = "src"}
+
+[tool.setuptools.package-data]
+pro_actions = ["*.txt", "*.md"]
+
+[project.scripts]
+pro-actions-demo = "pro_actions.data_processor:run_intensive_computations"

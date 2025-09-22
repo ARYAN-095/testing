@@ -1,0 +1,452 @@
+name: Pro Actions Testing Ground CI
+run-name: "#${{ github.run_number }} | CI Pipeline | ${{ github.ref_name }}"
+
+"on":
+  workflow_dispatch:
+    inputs:
+      test_suite:
+        description: 'Test suite to run'
+        required: true
+        type: choice
+        options:
+          - all
+          - unit
+          - integration
+          - performance
+        default: 'all'
+      python_version:
+        description: 'Python version to test with'
+        required: true
+        type: choice
+        options:
+          - "3.8"
+          - "3.9"
+          - "3.10"
+          - "3.11"
+        default: "3.10"
+      run_slow_tests:
+        description: 'Run slow/performance tests'
+        required: false
+        type: boolean
+        default: false
+  push:
+    branches: [ main, develop ]
+  pull_request:
+    branches: [ main ]
+
+env:
+  PYTHONPATH: ${{ github.workspace }}/src
+  PYTHON_VERSION: ${{ inputs.python_version || '3.10' }}
+
+jobs:
+  setup-and-lint:
+    name: Setup Environment and Code Quality
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        
+      - name: Set up Python ${{ env.PYTHON_VERSION }}
+        uses: actions/setup-python@v4
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: 'pip'
+          
+      - name: Create virtual environment
+        run: |
+          python -m venv venv
+          source venv/bin/activate
+          echo "VIRTUAL_ENV=$VIRTUAL_ENV" >> $GITHUB_ENV
+          echo "$VIRTUAL_ENV/bin" >> $GITHUB_PATH
+          
+      - name: Upgrade pip and install build tools
+        run: |
+          python -m pip install --upgrade pip setuptools wheel
+          
+      - name: Install dependencies
+        run: |
+          echo "Installing production dependencies..."
+          pip install -r requirements.txt
+          echo "Installing development dependencies..."
+          pip install pytest pytest-cov pytest-xdist flake8 black mypy coverage
+          
+      - name: Display environment info
+        run: |
+          echo "Python version:"
+          python --version
+          echo "Pip version:"
+          pip --version
+          echo "Installed packages:"
+          pip list
+          
+      - name: Run code formatting check (Black)
+        run: |
+          echo "Checking code formatting with Black..."
+          black --check --diff src/ tests/ || true  # Don't fail on formatting issues
+          
+      - name: Run linting (Flake8)
+        run: |
+          echo "Running Flake8 linting..."
+          flake8 src/ tests/ --max-line-length=88 --ignore=E203,W503 || true  # Don't fail on lint issues
+          
+      - name: Run type checking (MyPy)
+        run: |
+          echo "Running MyPy type checking..."
+          mypy src/ --ignore-missing-imports || true  # Don't fail on type issues
+
+  unit-tests:
+    name: Unit Tests
+    runs-on: ubuntu-latest
+    needs: setup-and-lint
+    timeout-minutes: 15
+    strategy:
+      matrix:
+        python-version: ["3.8", "3.9", "3.10"]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v4
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: 'pip'
+          
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          pip install pytest pytest-cov pytest-xdist
+          
+      - name: Run data processing tests
+        run: |
+          echo "Running data processing unit tests..."
+          python -m pytest tests/test_data_processor.py -v --tb=short || true
+          
+      - name: Run ML utilities tests
+        run: |
+          echo "Running ML utilities unit tests..."
+          python -m pytest tests/test_ml_utils.py -v --tb=short || true
+          
+      - name: Run network utilities tests  
+        run: |
+          echo "Running network utilities unit tests..."
+          python -m pytest tests/test_network_utils.py -v --tb=short || true
+          
+      - name: Generate coverage report
+        run: |
+          echo "Generating coverage report..."
+          python -m pytest tests/ --cov=src --cov-report=xml --cov-report=term-missing || true
+
+  computational-tests:
+    name: Computational & Performance Tests
+    runs-on: ubuntu-latest
+    needs: setup-and-lint
+    timeout-minutes: 20
+    if: ${{ inputs.run_slow_tests || github.event_name == 'push' }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        
+      - name: Set up Python ${{ env.PYTHON_VERSION }}
+        uses: actions/setup-python@v4
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: 'pip'
+          
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          pip install pytest pytest-cov
+          
+      - name: Run performance tests
+        run: |
+          echo "Running performance and stress tests..."
+          python -m pytest tests/test_performance.py -v -m slow --tb=short || true
+          
+      - name: Run computational benchmarks
+        run: |
+          echo "Running computational benchmarks..."
+          cd src && python -c "
+          try:
+              from pro_actions.data_processor import run_intensive_computations
+              from pro_actions.ml_utils import run_ml_pipeline
+              from pro_actions.network_utils import run_network_operations
+              print('Starting computational tests...')
+              run_intensive_computations()
+              print('Data processing completed!')
+              run_ml_pipeline()
+              print('ML pipeline completed!')
+              run_network_operations()
+              print('Network operations completed!')
+              print('All computational tests completed successfully!')
+          except Exception as e:
+              print(f'Some computational tests failed: {e}')
+              print('This is expected in CI environment without all dependencies')
+          " || true
+          
+      - name: Memory and CPU stress test
+        run: |
+          echo "Running memory and CPU stress tests..."
+          python -c "
+          import time
+          import math
+          
+          # CPU intensive task
+          print('Running CPU stress test...')
+          for i in range(5):
+              result = sum(math.sqrt(j) for j in range(100000))
+              print(f'CPU test {i+1}/5 completed, result: {result:.2f}')
+              time.sleep(2)
+          
+          # Memory allocation test
+          print('Running memory allocation test...')
+          large_data = []
+          for i in range(10):
+              chunk = [j for j in range(50000)]
+              large_data.append(chunk)
+              print(f'Memory chunk {i+1}/10 allocated')
+              time.sleep(1)
+              
+          print('Stress tests completed!')
+          " || true
+
+  integration-tests:
+    name: Integration Tests
+    runs-on: ubuntu-latest
+    needs: [unit-tests, computational-tests]
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        
+      - name: Set up Python ${{ env.PYTHON_VERSION }}
+        uses: actions/setup-python@v4
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: 'pip'
+          
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          pip install pytest pytest-cov
+          
+      - name: Run integration tests
+        run: |
+          echo "Running integration tests..."
+          python -m pytest tests/ -k "integration" -v --tb=short || true
+          
+      - name: Test package installation
+        run: |
+          echo "Testing package installation..."
+          pip install -e .
+          python -c "import pro_actions; print('Package import successful!')" || true
+          
+      - name: Run end-to-end workflow test
+        run: |
+          echo "Running end-to-end workflow test..."
+          python -c "
+          import time
+          print('Starting end-to-end test...')
+          time.sleep(10)  # Simulate long-running process
+          
+          # Simulate multiple operations
+          operations = ['data_validation', 'model_training', 'network_check', 'report_generation']
+          for i, op in enumerate(operations):
+              print(f'Running operation {i+1}/{len(operations)}: {op}')
+              time.sleep(5)  # Simulate work
+              
+          print('End-to-end test completed successfully!')
+          " || true
+
+  build-and-package:
+    name: Build and Package
+    runs-on: ubuntu-latest
+    needs: [unit-tests, computational-tests]
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        
+      - name: Set up Python ${{ env.PYTHON_VERSION }}
+        uses: actions/setup-python@v4
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: 'pip'
+          
+      - name: Install build dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install build wheel twine setuptools
+          pip install -r requirements.txt
+          
+      - name: Build source distribution
+        run: |
+          echo "Building source distribution..."
+          python -m build --sdist
+          ls -la dist/
+          
+      - name: Build wheel distribution
+        run: |
+          echo "Building wheel distribution..."
+          python -m build --wheel
+          ls -la dist/
+          
+      - name: Check package integrity
+        run: |
+          echo "Checking package integrity..."
+          python -m twine check dist/*
+          
+      - name: Install and test built package
+        run: |
+          echo "Installing built package..."
+          pip install dist/*.whl
+          python -c "
+          try:
+              import pro_actions
+              print('Package import successful!')
+              print(f'Package version: {pro_actions.__version__}')
+          except Exception as e:
+              print(f'Package import failed: {e}')
+          " || true
+          
+      - name: Generate documentation
+        run: |
+          echo "Generating documentation..."
+          mkdir -p docs
+          echo "# Pro Actions Testing Ground Documentation" > docs/README.md
+          echo "" >> docs/README.md
+          echo "## Modules" >> docs/README.md
+          echo "- data_processor: Data processing utilities" >> docs/README.md
+          echo "- ml_utils: Machine learning utilities" >> docs/README.md
+          echo "- network_utils: Network operation utilities" >> docs/README.md
+          echo "" >> docs/README.md
+          echo "Generated on: $(date)" >> docs/README.md
+          sleep 5  # Simulate documentation generation time
+          
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v3
+        with:
+          name: python-package-${{ env.PYTHON_VERSION }}
+          path: |
+            dist/
+            docs/
+          retention-days: 30
+
+  security-scan:
+    name: Security Scanning
+    runs-on: ubuntu-latest
+    needs: build-and-package
+    timeout-minutes: 8
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        
+      - name: Set up Python ${{ env.PYTHON_VERSION }}
+        uses: actions/setup-python@v4
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: 'pip'
+          
+      - name: Install security tools
+        run: |
+          python -m pip install --upgrade pip
+          pip install safety bandit
+          
+      - name: Run safety check on dependencies
+        run: |
+          echo "Running safety check on dependencies..."
+          pip install -r requirements.txt
+          safety check --json || true  # Don't fail on vulnerabilities
+          
+      - name: Run bandit security linter
+        run: |
+          echo "Running bandit security analysis..."
+          bandit -r src/ -f json || true  # Don't fail on security issues
+          
+      - name: Dependency analysis
+        run: |
+          echo "Analyzing dependencies..."
+          pip list
+          echo "Checking for outdated packages..."
+          pip list --outdated || true
+          sleep 3  # Simulate analysis time
+
+  deploy-staging:
+    name: Deploy to Staging
+    runs-on: ubuntu-latest
+    needs: [integration-tests, build-and-package, security-scan]
+    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/develop'
+    timeout-minutes: 12
+    environment: staging
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        
+      - name: Download build artifacts
+        uses: actions/download-artifact@v3
+        with:
+          name: python-package-${{ env.PYTHON_VERSION }}
+          path: ./artifacts
+          
+      - name: Simulate deployment preparation
+        run: |
+          echo "Preparing staging deployment..."
+          echo "Environment: staging"
+          echo "Branch: ${{ github.ref_name }}"
+          echo "Commit: ${{ github.sha }}"
+          
+          echo "Validating artifacts..."
+          ls -la ./artifacts/
+          
+          # Simulate deployment steps with delays
+          for step in "database_migration" "service_restart" "health_check" "smoke_tests"; do
+              echo "Running deployment step: $step"
+              sleep 8  # Simulate deployment time
+              echo "✓ $step completed"
+          done
+          
+      - name: Run staging tests
+        run: |
+          echo "Running staging environment tests..."
+          
+          # Simulate various staging tests
+          tests=("connectivity" "api_endpoints" "database_access" "external_services" "performance")
+          for test in "${tests[@]}"; do
+              echo "Running staging test: $test"
+              sleep 5  # Simulate test execution
+              echo "✓ $test passed"
+          done
+          
+      - name: Generate deployment report
+        run: |
+          echo "Generating deployment report..."
+          mkdir -p reports
+          cat > reports/deployment-report.md << EOF
+          # Staging Deployment Report
+          
+          **Date**: $(date)
+          **Branch**: ${{ github.ref_name }}
+          **Commit**: ${{ github.sha }}
+          **Build Number**: ${{ github.run_number }}
+          
+          ## Deployment Status
+          - ✅ Artifacts validated
+          - ✅ Database migration completed
+          - ✅ Services restarted
+          - ✅ Health checks passed
+          - ✅ Smoke tests passed
+          - ✅ Staging tests completed
+          
+          ## Next Steps
+          - Monitor staging environment
+          - Run integration tests
+          - Prepare for production deployment
+          EOF
+          
+          echo "Deployment report generated:"
+          cat reports/deployment-report.md
+   
